@@ -481,7 +481,7 @@ class StreamingCommunity(
             return tvShow
         } else {
             val data = LoadData(
-                "$mainUrl/iframe/${title.id}&canPlayFHD=1",
+                "$mainUrl/iframe/${title.id}?canPlayFHD=1",
                 "movie",
                 title.tmdbId
             )
