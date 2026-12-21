@@ -5,14 +5,13 @@
 
 ## 📥 Installazione
 
-Clicca sull'immagine per installare la repo oppure vai in *Impostazioni* -> *Estensioni* -> *Aggiungi repository* e nel campo URL scrivi: `diegon7`
+Vai in *Impostazioni* -> *Estensioni* -> *Aggiungi repository* e nel campo URL scrivi:
 
+```
+https://raw.githubusercontent.com/LorenzoMorelli/ItaliaInStreaming-personal/builds/repo.json
+```
 
-<p align="center">
-  <a href="https://diegon7771.github.io/Cs-site?r=cloudstreamrepo://pastebin.com/raw/qndZtL6D" target="_blank">
-    <img src="https://raw.githubusercontent.com/DieGon7771/ItaliaInStreaming/master/install.png" alt="Install" width="170px"/>
-  </a>
-</p>
+> Il repository è privato: per installare o aggiornare i plugin va reso pubblico temporaneamente.
 
 
  ## 👥 Community
