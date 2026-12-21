@@ -14,7 +14,7 @@ class StreamingCommunityPlugin : Plugin() {
         val lang = sharedPref?.getString("lang", "it") ?: "it"
         val showLogo = sharedPref?.getBoolean("show_logo", false) ?: false  
         
-        registerMainAPI(StreamingCommunity(lang, showLogo)) 
+        registerMainAPI(StreamingCommunity(lang, showLogo, DomainResolver(sharedPref)))
         registerExtractorAPI(VixCloudExtractor())
         registerExtractorAPI(VixSrcExtractor())
 

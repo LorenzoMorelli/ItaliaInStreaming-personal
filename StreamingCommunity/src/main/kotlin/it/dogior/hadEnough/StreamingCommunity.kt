@@ -35,14 +35,17 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import org.jsoup.parser.Parser
 import java.net.URLDecoder
+import kotlin.coroutines.cancellation.CancellationException
 import java.nio.charset.StandardCharsets
 
 class StreamingCommunity(
     override var lang: String = "it",
-    private val showLogo: Boolean = true
+    private val showLogo: Boolean = true,
+    private val domainResolver: DomainResolver = DomainResolver(null)
 ) : MainAPI() {
-    private val siteRootUrl = "https://streamingunity.fun/"
-    private val cdnHost = "cdn.streamingunity.fun"
+    private var domain = domainResolver.cachedDomain
+    private val siteRootUrl get() = "https://$domain/"
+    private val cdnHost get() = "cdn.$domain"
     private var inertiaVersion = ""
     private var decodedXsrfToken = ""
     private val headers = mapOf(
@@ -52,7 +55,7 @@ class StreamingCommunity(
         "X-Requested-With" to "XMLHttpRequest",
     ).toMutableMap()
 
-    override var mainUrl = siteRootUrl + lang
+    override var mainUrl = "https://$domain/$lang"
     override var name = Companion.name
     override var supportedTypes =
         setOf(TvType.Movie, TvType.TvSeries, TvType.Cartoon, TvType.Documentary)
@@ -157,6 +160,44 @@ class StreamingCommunity(
         )
     }
 
+    /** Aggiorna il dominio dal canale Telegram; se è cambiato, rifà la sessione. */
+    private suspend fun ensureDomain(force: Boolean = false) {
+        val resolved = domainResolver.resolve(force)
+        if (resolved == domain) return
+        Log.d(TAG, "Dominio cambiato: $domain -> $resolved")
+        domain = resolved
+        mainUrl = siteRootUrl + lang
+        headers["Cookie"] = ""
+        inertiaVersion = ""
+        decodedXsrfToken = ""
+    }
+
+    /**
+     * Esegue la richiesta; se fallisce (eccezione o risultato vuoto) rilegge subito il dominio
+     * dal canale e, solo se è cambiato, la ripete una volta sul dominio nuovo.
+     */
+    private suspend fun <T> withDomainRetry(
+        isFailure: (T) -> Boolean = { false },
+        block: suspend () -> T
+    ): T {
+        ensureDomain()
+        val usedDomain = domain
+        val first = runCatching { block() }
+        first.exceptionOrNull()?.let { if (it is CancellationException) throw it }
+        if (first.isSuccess && !isFailure(first.getOrThrow())) return first.getOrThrow()
+
+        Log.d(TAG, "Richiesta fallita su $usedDomain, ricontrollo il dominio")
+        ensureDomain(force = true)
+        if (domain == usedDomain) return first.getOrThrow()
+        return block()
+    }
+
+    /** Porta un URL salvato con un vecchio dominio sul dominio attuale. */
+    private fun withCurrentDomain(url: String): String {
+        val host = runCatching { url.toHttpUrl().host }.getOrNull() ?: return url
+        return if (host == domain) url else url.replaceFirst(host, domain)
+    }
+
     private suspend fun setupHeaders() {
         val response = app.get("$mainUrl/archive")
         val cookieJar = linkedMapOf<String, String>()
@@ -214,7 +255,10 @@ class StreamingCommunity(
         return list
     }
 
-    override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse? {
+    override suspend fun getMainPage(page: Int, request: MainPageRequest): HomePageResponse? =
+        withDomainRetry({ it == null }) { fetchMainPage(page, request) }
+
+    private suspend fun fetchMainPage(page: Int, request: MainPageRequest): HomePageResponse? {
         if (headers["Cookie"].isNullOrEmpty()) {
             setupHeaders()
         }
@@ -261,19 +305,22 @@ class StreamingCommunity(
         }
     }
 
-    override suspend fun search(query: String): List<SearchResponse> {
-        val url = "$mainUrl/search"
-        val response = app.get(url, params = mapOf("q" to query)).body.string()
-        val titles = parseBrowseTitles(response, "Search")
-        return searchResponseBuilder(titles)
-    }
+    override suspend fun search(query: String): List<SearchResponse> =
+        withDomainRetry({ it.isEmpty() }) {
+            val url = "$mainUrl/search"
+            val response = app.get(url, params = mapOf("q" to query)).body.string()
+            val titles = parseBrowseTitles(response, "Search")
+            searchResponseBuilder(titles)
+        }
 
     override suspend fun search(query: String, page: Int): SearchResponseList {
-        val params = mutableMapOf("q" to query)
-        if (page > 1) params["page"] = page.toString()
-        val response = app.get("$mainUrl/search", params = params).body.string()
-        val titles = parseBrowseTitles(response, "Search page=$page")
-        val items = searchResponseBuilder(titles)
+        val items = withDomainRetry({ it.isEmpty() }) {
+            val params = mutableMapOf("q" to query)
+            if (page > 1) params["page"] = page.toString()
+            val response = app.get("$mainUrl/search", params = params).body.string()
+            val titles = parseBrowseTitles(response, "Search page=$page")
+            searchResponseBuilder(titles)
+        }
         val hasNext = items.isNotEmpty() && items.size >= 60
         return newSearchResponseList(items, hasNext = hasNext)
     }
@@ -370,7 +417,10 @@ class StreamingCommunity(
         }
     }
 
-    override suspend fun load(url: String): LoadResponse {
+    override suspend fun load(url: String): LoadResponse =
+        withDomainRetry { loadTitle(url) }
+
+    private suspend fun loadTitle(url: String): LoadResponse {
         val actualUrl = getActualUrl(url)
         if (headers["Cookie"].isNullOrEmpty()) {
             setupHeaders()
@@ -533,8 +583,9 @@ class StreamingCommunity(
         if (data.isEmpty()) return false
         val loadData = parseJson<LoadData>(data)
 
-        val response = app.get(loadData.url).document
-        val iframeSrc = response.select("iframe").attr("src")
+        val iframeSrc = withDomainRetry({ it.isBlank() }) {
+            app.get(withCurrentDomain(loadData.url)).document.select("iframe").attr("src")
+        }
 
         VixCloudExtractor().getUrl(
             url = iframeSrc,
